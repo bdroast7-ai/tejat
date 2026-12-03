@@ -1,0 +1,13 @@
+esp/
+esp_*/
+*.o
+*.EFI
+*.bak*
+make*.log
+guest.log
+*.GGUF
+*.gguf
+__pycache__/
+qemu.err
+.vscode/
+results/step_*.log

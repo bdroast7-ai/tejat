@@ -1,0 +1,60 @@
+commit: a79f2b5  dirty files (excluding results/): 0
+cpu: Intel(R) Core(TM) i7-5600U CPU @ 2.60GHz
+kernel: 6.19.14+kali-amd64  qemu: QEMU emulator version 11.1.2 (Debian 1:11.1.2+ds-3)
+governor: schedutil
+protocol: smp1 and smp4, 3 interleaved reps, vCPUs pinned to host CPUs 0..N-1
+host before: runnable=3 idle%=42
+
+################ smp1 rep1  (esp: esp)
+pinned 1 of 1
+POST reply: 'Every token streams at deterministic sub-ms latency through 1GB huge pages. Welcome'
+per-call floor (K): 67 67 67 96 95 94 67 68 67 67 67 67 67 67 67 65 67 66 70 65 65 67 70 65 65 67 67 72 66 67 65 67 69 65 65 68 67 67 65 67 68 65 65 67 73 67 66 67 67 68 65 65 68 65 65 67 67 67 67 67
+calls 60 err 0 | floor min 65241 med 67222 | calls floor<60K: 0 | all-run med 69134 p90 100528 | runs>200K: 5/480
+chunk share over run (BSP est, c1, c2, c3) %: 100 0 0 0
+calls where AP k took 0 chunks: n/a (no APs)
+host before: runnable=0 idle%=77
+
+################ smp4 rep1  (esp: esp)
+pinned 4 of 4
+POST reply: 'Every token streams at deterministic sub-ms latency through 1GB huge pages. Welcome'
+per-call floor (K): 39 38 39 55 53 39 38 39 38 54 53 38 39 38 38 54 38 39 51 52 38 38 54 53 53 52 38 38 38 52 39 39 38 38 39 38 38 54 38 54 55 39 46 38 40 39 56 57 38 38 40 39 38 38 51 38 39 39 38 55
+calls 60 err 0 | floor min 38332 med 39214 | calls floor<60K: 60 | all-run med 53724 p90 112475 | runs>200K: 25/480
+chunk share over run (BSP est, c1, c2, c3) %: 34 28 17 22
+calls where AP k took 0 chunks: {1: 1, 2: 10, 3: 3}
+host before: runnable=0 idle%=51
+
+################ smp1 rep2  (esp: esp)
+pinned 1 of 1
+POST reply: 'Every token streams at deterministic sub-ms latency through 1GB huge pages. Welcome'
+per-call floor (K): 67 69 65 67 67 68 65 67 68 66 67 67 103 66 67 66 69 66 71 70 67 67 66 65 66 67 71 65 67 71 67 72 67 68 67 65 67 65 65 65 65 77 65 69 69 65 65 67 67 67 65 73 77 66 65 65 67 66 67 67
+calls 60 err 0 | floor min 65337 med 67266 | calls floor<60K: 0 | all-run med 70730 p90 117730 | runs>200K: 5/480
+chunk share over run (BSP est, c1, c2, c3) %: 100 0 0 0
+calls where AP k took 0 chunks: n/a (no APs)
+host before: runnable=0 idle%=69
+
+################ smp4 rep2  (esp: esp)
+pinned 4 of 4
+POST reply: 'Every token streams at deterministic sub-ms latency through 1GB huge pages. Welcome'
+per-call floor (K): 42 56 52 38 39 39 57 53 50 38 57 38 38 38 38 40 38 38 38 39 38 38 38 38 38 39 39 38 39 38 38 42 38 38 57 38 61 38 38 38 43 59 40 38 38 39 39 38 39 39 38 59 53 38 52 51 57 40 38 38
+calls 60 err 0 | floor min 38235 med 38999 | calls floor<60K: 59 | all-run med 45400 p90 91083 | runs>200K: 29/480
+chunk share over run (BSP est, c1, c2, c3) %: 30 27 22 21
+calls where AP k took 0 chunks: {1: 0, 2: 7, 3: 5}
+host before: runnable=0 idle%=66
+
+################ smp1 rep3  (esp: esp)
+pinned 1 of 1
+POST reply: 'Every token streams at deterministic sub-ms latency through 1GB huge pages. Welcome'
+per-call floor (K): 68 67 65 68 69 67 67 71 68 67 67 67 68 67 67 72 66 70 68 67 102 70 67 67 65 68 66 65 67 68 65 65 67 65 71 100 65 68 73 99 92 67 68 68 67 65 65 91 70 67 67 67 68 69 94 103 108 109 67 65
+calls 60 err 0 | floor min 65146 med 67885 | calls floor<60K: 0 | all-run med 73234 p90 136483 | runs>200K: 24/480
+chunk share over run (BSP est, c1, c2, c3) %: 100 0 0 0
+calls where AP k took 0 chunks: n/a (no APs)
+host before: runnable=4 idle%=63
+
+################ smp4 rep3  (esp: esp)
+pinned 4 of 4
+POST reply: 'Every token streams at deterministic sub-ms latency through 1GB huge pages. Welcome'
+per-call floor (K): 39 38 39 53 38 38 38 39 53 38 42 53 38 39 38 54 38 38 38 38 38 38 38 57 52 58 54 38 40 59 38 38 38 38 57 38 38 39 38 38 38 39 54 38 55 38 39 38 54 38 54 42 38 38 39 38 39 38 38 38
+calls 60 err 0 | floor min 38138 med 38823 | calls floor<60K: 60 | all-run med 45621 p90 107797 | runs>200K: 29/480
+chunk share over run (BSP est, c1, c2, c3) %: 31 28 20 21
+calls where AP k took 0 chunks: {1: 0, 2: 7, 3: 6}
+saved: results/bench_20261203_000136_a79f2b5.log
