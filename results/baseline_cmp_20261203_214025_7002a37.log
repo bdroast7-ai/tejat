@@ -1,0 +1,202 @@
+commit: 7002a37  dirty files (excluding results/): 1
+cpu: Intel(R) Core(TM) i7-5600U CPU @ 2.60GHz
+kernel: 6.19.14+kali-amd64  qemu: QEMU emulator version 11.1.2 (Debian 1:11.1.2+ds-3)  clang: Debian clang version 21.1.8 (7+b1)
+governor: schedutil
+protocol: 60 calls x 8 runs, 300 ms gap, 3 reps, variant order rotated per rep, pinned to CPUs 0..N-1
+variants: G = guest in QEMU/KVM; S = Linux baseline sleeping in gap; P = Linux baseline spinning in gap
+note: guest gap also includes the HTTP round trip; baseline gap does not
+host before: runnable=0 idle%=77
+## GUEST smp1 rep1
+
+################ smp1 rep1  (esp: esp)
+pinned 1 of 1
+POST reply: 'Every token streams at deterministic sub-ms latency through 1GB huge pages. Welcome'
+per-call floor (K): 67 67 67 67 65 68 67 67 67 67 67 65 65 65 67 67 65 71 67 68 67 70 67 67 65 65 67 73 65 65 65 65 70 79 65 67 72 68 65 66 67 67 67 67 65 65 67 65 67 104 65 65 65 67 65 67 67 67 66 67
+calls 60 err 0 | floor min 65214 med 67156 | calls floor<60K: 0 | all-run med 70583 p90 118034 | runs>200K: 9/480
+chunk share over run (BSP est, c1, c2, c3) %: 100 0 0 0
+calls where AP k took 0 chunks: n/a (no APs)
+host before: runnable=0 idle%=83
+## BASE sleep-gap n1 rep1
+# gap mode sleep
+# model bytes 854816, tok_emb align 0
+# main wants cpu 0 got 0
+per-call floor (K): 69 65 67 65 66 66 65 65 66 65 65 65 65 65 66 65 97 95 65 65 66 65 68 66 65 65 66 121 67 91 65 65 65 65 65 65 65 65 65 65 66 65 66 66 65 65 65 65 68 67 67 65 68 66 65 65 65 66 66 65
+calls 60 err 0 | floor min 65074 med 65483 | calls floor<60K: 0 | all-run med 74198 p90 101583 | runs>200K: 10/480
+chunk share % (core0 est, then workers): 100
+host before: runnable=1 idle%=86
+## BASE spin-gap n1 rep1
+# gap mode spin
+# model bytes 854816, tok_emb align 0
+# main wants cpu 0 got 0
+per-call floor (K): 67 65 65 65 84 65 65 65 65 65 65 65 65 65 75 65 65 65 83 65 65 65 65 74 76 65 65 65 65 65 69 65 65 67 88 65 65 65 65 65 65 65 65 65 65 65 65 97 66 102 65 65 65 98 65 65 65 67 65 65
+calls 60 err 0 | floor min 65075 med 65324 | calls floor<60K: 0 | all-run med 71529 p90 116343 | runs>200K: 4/480
+chunk share % (core0 est, then workers): 100
+host before: runnable=1 idle%=86
+## GUEST smp4 rep1
+
+################ smp4 rep1  (esp: esp)
+pinned 4 of 4
+POST reply: 'Every token streams at deterministic sub-ms latency through 1GB huge pages. Welcome'
+per-call floor (K): 38 38 38 38 38 38 38 38 38 38 39 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 53 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38
+calls 60 err 0 | floor min 38007 med 38244 | calls floor<60K: 60 | all-run med 38791 p90 58219 | runs>200K: 4/480
+chunk share over run (BSP est, c1, c2, c3) %: 26 25 24 25
+calls where AP k took 0 chunks: {1: 1, 2: 0, 3: 0}
+host before: runnable=0 idle%=77
+## BASE sleep-gap n4 rep1
+# gap mode sleep
+# model bytes 854816, tok_emb align 0
+# main wants cpu 0 got 0
+# worker 1 wants cpu 1 got 1
+# worker 2 wants cpu 2 got 2
+# worker 3 wants cpu 3 got 3
+per-call floor (K): 38 38 38 38 38 38 55 52 38 50 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 55 38 38 38 38 38 38 38 38 38 37 38 37 37 38 38 38 38 38 38 38 37 38
+calls 60 err 0 | floor min 37841 med 38295 | calls floor<60K: 60 | all-run med 38792 p90 56403 | runs>200K: 5/480
+chunk share % (core0 est, then workers): 26 24 24 25
+host before: runnable=4 idle%=85
+## BASE spin-gap n4 rep1
+# gap mode spin
+# model bytes 854816, tok_emb align 0
+# main wants cpu 0 got 0
+# worker 1 wants cpu 1 got 1
+# worker 2 wants cpu 2 got 2
+# worker 3 wants cpu 3 got 3
+per-call floor (K): 38 38 56 39 56 38 38 39 38 38 38 38 55 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 55 38 38 38 38 38 38 38 38 38 54 38 38 38 38 38 38 38 38 38 38 38 38 53 55 53 38 38 38
+calls 60 err 0 | floor min 38225 med 38423 | calls floor<60K: 60 | all-run med 38836 p90 60039 | runs>200K: 7/480
+chunk share % (core0 est, then workers): 27 26 22 23
+host before: runnable=3 idle%=83
+## BASE sleep-gap n1 rep2
+# gap mode sleep
+# model bytes 854816, tok_emb align 0
+# main wants cpu 0 got 0
+per-call floor (K): 67 66 67 67 69 65 67 65 66 65 74 65 65 66 66 65 65 65 65 74 65 65 65 65 65 65 65 66 66 65 65 68 65 65 65 65 66 69 66 65 65 65 67 101 65 66 65 65 66 65 66 76 65 65 65 66 65 78 65 258
+calls 60 err 0 | floor min 65260 med 65594 | calls floor<60K: 0 | all-run med 75363 p90 95019 | runs>200K: 11/480
+chunk share % (core0 est, then workers): 100
+host before: runnable=1 idle%=84
+## BASE spin-gap n1 rep2
+# gap mode spin
+# model bytes 854816, tok_emb align 0
+# main wants cpu 0 got 0
+per-call floor (K): 68 95 65 65 65 70 65 65 65 65 65 67 68 65 65 65 65 65 65 67 65 65 95 65 65 68 74 70 65 83 77 67 67 69 66 65 65 77 65 65 65 65 65 67 95 65 65 65 73 65 65 65 67 65 65 65 65 65 65 65
+calls 60 err 0 | floor min 65217 med 65435 | calls floor<60K: 0 | all-run med 73247 p90 120115 | runs>200K: 8/480
+chunk share % (core0 est, then workers): 100
+host before: runnable=19 idle%=74
+## GUEST smp1 rep2
+
+################ smp1 rep2  (esp: esp)
+pinned 1 of 1
+POST reply: 'Every token streams at deterministic sub-ms latency through 1GB huge pages. Welcome'
+per-call floor (K): 67 67 67 65 67 67 67 65 67 65 67 67 66 65 67 65 67 66 68 94 65 71 67 65 67 67 67 97 67 66 67 67 65 67 68 67 66 65 67 66 66 65 65 67 67 67 66 67 67 68 67 70 67 66 67 96 67 65 66 65
+calls 60 err 0 | floor min 65205 med 67106 | calls floor<60K: 0 | all-run med 69491 p90 114911 | runs>200K: 7/480
+chunk share over run (BSP est, c1, c2, c3) %: 100 0 0 0
+calls where AP k took 0 chunks: n/a (no APs)
+host before: runnable=0 idle%=82
+## BASE sleep-gap n4 rep2
+# gap mode sleep
+# model bytes 854816, tok_emb align 0
+# main wants cpu 0 got 0
+# worker 1 wants cpu 1 got 1
+# worker 2 wants cpu 2 got 2
+# worker 3 wants cpu 3 got 3
+per-call floor (K): 38 38 38 38 38 52 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38
+calls 60 err 0 | floor min 38041 med 38312 | calls floor<60K: 60 | all-run med 38642 p90 52615 | runs>200K: 14/480
+chunk share % (core0 est, then workers): 25 25 25 24
+host before: runnable=1 idle%=85
+## BASE spin-gap n4 rep2
+# gap mode spin
+# model bytes 854816, tok_emb align 0
+# main wants cpu 0 got 0
+# worker 1 wants cpu 1 got 1
+# worker 2 wants cpu 2 got 2
+# worker 3 wants cpu 3 got 3
+per-call floor (K): 37 37 38 38 37 37 37 37 37 37 37 37 38 37 37 37 37 38 38 37 37 37 37 37 38 37 37 37 37 37 37 38 37 37 37 37 38 38 38 37 38 51 37 37 37 37 38 37 37 37 38 37 37 37 37 37 38 37 37 54
+calls 60 err 0 | floor min 37514 med 37885 | calls floor<60K: 60 | all-run med 38260 p90 57386 | runs>200K: 12/480
+chunk share % (core0 est, then workers): 25 24 24 25
+host before: runnable=3 idle%=56
+## GUEST smp4 rep2
+
+################ smp4 rep2  (esp: esp)
+pinned 4 of 4
+POST reply: 'Every token streams at deterministic sub-ms latency through 1GB huge pages. Welcome'
+per-call floor (K): 38 52 38 38 38 38 38 38 38 38 38 53 38 38 38 38 52 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 37 38 38 39 38 38 38 38 38 38 38 38 38 38 38 38 38 37 38 38
+calls 60 err 0 | floor min 37978 med 38240 | calls floor<60K: 60 | all-run med 38935 p90 62582 | runs>200K: 11/480
+chunk share over run (BSP est, c1, c2, c3) %: 27 25 24 24
+calls where AP k took 0 chunks: {1: 0, 2: 3, 3: 0}
+host before: runnable=0 idle%=75
+## BASE spin-gap n1 rep3
+# gap mode spin
+# model bytes 854816, tok_emb align 0
+# main wants cpu 0 got 0
+per-call floor (K): 67 65 65 68 69 65 65 65 65 65 65 65 65 65 65 66 67 65 65 66 65 65 65 65 65 91 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 94 94 65 65 65 65 71 65 65 65 65
+calls 60 err 0 | floor min 65151 med 65362 | calls floor<60K: 0 | all-run med 66288 p90 94629 | runs>200K: 3/480
+chunk share % (core0 est, then workers): 100
+host before: runnable=2 idle%=87
+## GUEST smp1 rep3
+
+################ smp1 rep3  (esp: esp)
+pinned 1 of 1
+POST reply: 'Every token streams at deterministic sub-ms latency through 1GB huge pages. Welcome'
+per-call floor (K): 98 95 87 76 77 68 76 75 67 99 67 69 74 65 65 65 72 65 65 65 98 68 68 67 65 65 65 67 67 116 65 78 72 72 68 65 67 67 66 65 65 67 97 67 67 67 90 101 67 66 67 65 65 67 65 65 67 65 72 68
+calls 60 err 0 | floor min 65279 med 67368 | calls floor<60K: 0 | all-run med 84533 p90 167500 | runs>200K: 36/480
+chunk share over run (BSP est, c1, c2, c3) %: 100 0 0 0
+calls where AP k took 0 chunks: n/a (no APs)
+host before: runnable=0 idle%=67
+## BASE sleep-gap n1 rep3
+# gap mode sleep
+# model bytes 854816, tok_emb align 0
+# main wants cpu 0 got 0
+per-call floor (K): 65 65 65 65 65 65 65 65 65 65 65 67 95 66 66 65 96 65 66 75 68 65 67 79 65 66 65 66 65 68 65 67 65 68 65 65 66 66 69 68 67 65 68 65 65 65 69 65 76 65 65 65 68 69 65 65 96 98 96 95
+calls 60 err 0 | floor min 65289 med 65771 | calls floor<60K: 0 | all-run med 80171 p90 111295 | runs>200K: 5/480
+chunk share % (core0 est, then workers): 100
+host before: runnable=7 idle%=68
+## BASE spin-gap n4 rep3
+# gap mode spin
+# model bytes 854816, tok_emb align 0
+# main wants cpu 0 got 0
+# worker 1 wants cpu 1 got 1
+# worker 2 wants cpu 2 got 2
+# worker 3 wants cpu 3 got 3
+per-call floor (K): 38 38 60 53 38 39 38 38 38 38 38 38 38 52 38 41 38 38 38 38 38 39 38 38 38 38 38 38 39 38 39 44 55 38 39 38 38 38 38 38 38 38 38 38 38 38 38 38 52 58 58 38 38 38 38 38 51 38 56 56
+calls 60 err 0 | floor min 38267 med 38635 | calls floor<60K: 59 | all-run med 39305 p90 77270 | runs>200K: 15/480
+chunk share % (core0 est, then workers): 28 23 23 24
+host before: runnable=1 idle%=53
+## GUEST smp4 rep3
+
+################ smp4 rep3  (esp: esp)
+pinned 4 of 4
+POST reply: 'Every token streams at deterministic sub-ms latency through 1GB huge pages. Welcome'
+per-call floor (K): 51 38 38 38 38 38 38 38 38 38 38 46 52 38 38 39 39 38 39 39 55 38 50 38 40 38 40 39 51 38 51 38 38 38 38 38 38 38 38 38 52 38 39 38 38 38 38 55 38 44 38 38 38 58 38 39 38 38 38 38
+calls 60 err 0 | floor min 38296 med 38673 | calls floor<60K: 60 | all-run med 40699 p90 77642 | runs>200K: 16/480
+chunk share over run (BSP est, c1, c2, c3) %: 28 26 22 23
+calls where AP k took 0 chunks: {1: 1, 2: 2, 3: 3}
+host before: runnable=1 idle%=87
+## BASE sleep-gap n4 rep3
+# gap mode sleep
+# model bytes 854816, tok_emb align 0
+# main wants cpu 0 got 0
+# worker 1 wants cpu 1 got 1
+# worker 2 wants cpu 2 got 2
+# worker 3 wants cpu 3 got 3
+per-call floor (K): 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 54 38 38 38 38 38 38 39 38 38 38 38 38 38 38 38 38 38 38 39 38 38 38 54 64 38 41 52 56 38 38 38 38 39 38 38 38 38 38 38 38
+calls 60 err 0 | floor min 38252 med 38450 | calls floor<60K: 59 | all-run med 38960 p90 63368 | runs>200K: 15/480
+chunk share % (core0 est, then workers): 27 24 24 24
+
+===== SUMMARY (floor = min per call; med = median of per-call floors; K cycles/token) =====
+n=1 G rep1: calls 60 err 0 | floor min 65214 med 67156 | calls floor<60K: 0 | all-run med 70583 p90 118034 | runs>200K: 9/480
+n=1 G rep2: calls 60 err 0 | floor min 65205 med 67106 | calls floor<60K: 0 | all-run med 69491 p90 114911 | runs>200K: 7/480
+n=1 G rep3: calls 60 err 0 | floor min 65279 med 67368 | calls floor<60K: 0 | all-run med 84533 p90 167500 | runs>200K: 36/480
+n=1 S rep1: calls 60 err 0 | floor min 65074 med 65483 | calls floor<60K: 0 | all-run med 74198 p90 101583 | runs>200K: 10/480
+n=1 S rep2: calls 60 err 0 | floor min 65260 med 65594 | calls floor<60K: 0 | all-run med 75363 p90 95019 | runs>200K: 11/480
+n=1 S rep3: calls 60 err 0 | floor min 65289 med 65771 | calls floor<60K: 0 | all-run med 80171 p90 111295 | runs>200K: 5/480
+n=1 P rep1: calls 60 err 0 | floor min 65075 med 65324 | calls floor<60K: 0 | all-run med 71529 p90 116343 | runs>200K: 4/480
+n=1 P rep2: calls 60 err 0 | floor min 65217 med 65435 | calls floor<60K: 0 | all-run med 73247 p90 120115 | runs>200K: 8/480
+n=1 P rep3: calls 60 err 0 | floor min 65151 med 65362 | calls floor<60K: 0 | all-run med 66288 p90 94629 | runs>200K: 3/480
+n=4 G rep1: calls 60 err 0 | floor min 38007 med 38244 | calls floor<60K: 60 | all-run med 38791 p90 58219 | runs>200K: 4/480
+n=4 G rep2: calls 60 err 0 | floor min 37978 med 38240 | calls floor<60K: 60 | all-run med 38935 p90 62582 | runs>200K: 11/480
+n=4 G rep3: calls 60 err 0 | floor min 38296 med 38673 | calls floor<60K: 60 | all-run med 40699 p90 77642 | runs>200K: 16/480
+n=4 S rep1: calls 60 err 0 | floor min 37841 med 38295 | calls floor<60K: 60 | all-run med 38792 p90 56403 | runs>200K: 5/480
+n=4 S rep2: calls 60 err 0 | floor min 38041 med 38312 | calls floor<60K: 60 | all-run med 38642 p90 52615 | runs>200K: 14/480
+n=4 S rep3: calls 60 err 0 | floor min 38252 med 38450 | calls floor<60K: 59 | all-run med 38960 p90 63368 | runs>200K: 15/480
+n=4 P rep1: calls 60 err 0 | floor min 38225 med 38423 | calls floor<60K: 60 | all-run med 38836 p90 60039 | runs>200K: 7/480
+n=4 P rep2: calls 60 err 0 | floor min 37514 med 37885 | calls floor<60K: 60 | all-run med 38260 p90 57386 | runs>200K: 12/480
+n=4 P rep3: calls 60 err 0 | floor min 38267 med 38635 | calls floor<60K: 59 | all-run med 39305 p90 77270 | runs>200K: 15/480
+saved: results/baseline_cmp_20261203_214025_7002a37.log

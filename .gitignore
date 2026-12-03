@@ -11,3 +11,6 @@ __pycache__/
 qemu.err
 .vscode/
 results/step_*.log
+baseline/build/
+baseline/out/
+baseline/engine.inc
