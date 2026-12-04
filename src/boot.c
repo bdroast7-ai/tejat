@@ -624,7 +624,7 @@ static int buf_append_u64(char *dst, int idx, uint64_t val) {
 }
 
 static const char *WEB_UI_HTML =
-"<!DOCTYPE html><html><head><meta charset='utf-8'><title>AI-OS v1.2 Bare-Metal Control Plane</title>"
+"<!DOCTYPE html><html><head><meta charset='utf-8'><title>Tejat v1.2 Bare-Metal Control Plane</title>"
 "<style>"
 "body{background:#090d16;color:#e2e8f0;font-family:monospace;margin:0;padding:24px}"
 ".wrap{max-width:920px;margin:0 auto}"
@@ -641,7 +641,7 @@ static const char *WEB_UI_HTML =
 "button{background:#2563eb;color:#fff;border:none;padding:12px 20px;border-radius:6px;cursor:pointer;font-family:monospace;font-weight:bold}"
 "button:disabled{opacity:.5;cursor:wait}"
 "</style></head><body><div class='wrap'>"
-"<div class='hdr'><div><h2 style='margin:0'>AI-OS v1.2 Unikernel Control Plane</h2>"
+"<div class='hdr'><div><h2 style='margin:0'>Tejat v1.2 Unikernel Control Plane</h2>"
 "<div style='color:#64748b;font-size:12px;margin-top:4px'>16KB Pure Kernel | 64GB HugePages | 4-Row AVX2 | Lock-Free SMP | FAT32 GGUF</div></div>"
 "<span class='badge' id='st'>ONLINE</span></div>"
 "<div class='grid'>"
@@ -949,7 +949,7 @@ static void serve_http_forever(void) {
                 send_http_response("200 OK", "text/html; charset=utf-8", WEB_UI_HTML);
             } else if (path_is("/v1/models")) {
                 send_http_response("200 OK", "application/json",
-                    "{\"object\":\"list\",\"data\":[{\"id\":\"ai-os-gguf-v1.2-smp\",\"object\":\"model\"}]}");
+                    "{\"object\":\"list\",\"data\":[{\"id\":\"tejat-gguf-v1.2-smp\",\"object\":\"model\"}]}");
             } else if (path_is("/v1/bench")) {
                 uint64_t saved = g_total_requests;
                 uint64_t r[8];
@@ -978,7 +978,7 @@ static void serve_http_forever(void) {
                 j = buf_append(g_http_json, j, "]}");
                 send_http_response("200 OK", "application/json", g_http_json);
             } else if (path_is("/v1/stats")) {
-                int j = buf_append(g_http_json, 0, "{\"object\":\"ai-os.stats\",");
+                int j = buf_append(g_http_json, 0, "{\"object\":\"tejat.stats\",");
                 j = append_stats_fields(g_http_json, j);
                 j = buf_append(g_http_json, j, ",\"storage_source\":\"");
                 j = buf_append(g_http_json, j, g_storage_source);
@@ -993,7 +993,7 @@ static void serve_http_forever(void) {
                 run_inference(g_http_prompt, g_http_reply, 512);
 
                 int j = 0;
-                j = buf_append(g_http_json, j, "{\"id\":\"chatcmpl-aios\",\"object\":\"chat.completion\",\"model\":\"ai-os-gguf-v1.2-smp\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"");
+                j = buf_append(g_http_json, j, "{\"id\":\"chatcmpl-tejat\",\"object\":\"chat.completion\",\"model\":\"tejat-gguf-v1.2-smp\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"");
                 j = buf_append(g_http_json, j, g_http_reply);
                 j = buf_append(g_http_json, j, "\"},\"finish_reason\":\"stop\"}],\"usage\":{");
                 j = append_stats_fields(g_http_json, j);
@@ -1019,7 +1019,7 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
     uart_init(API_COM);
 
     print("================================================================\n");
-    print("  AI-OS v1.2 | 16KB Pure Unikernel + FAT32 GGUF Tokenizer/Model\n");
+    print("  Tejat v1.2 | 16KB Pure Unikernel + FAT32 GGUF Tokenizer/Model\n");
     print("================================================================\n");
 
     const uint8_t *model_ptr = load_gguf_from_fat32(SystemTable, &g_model_bytes);

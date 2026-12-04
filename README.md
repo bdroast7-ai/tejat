@@ -1,4 +1,4 @@
-# ai-os: a bare-metal AI unikernel (research prototype)
+# Tejat: a bare-metal AI unikernel (research prototype)
 
 A UEFI application (`BOOTX64.EFI`, freestanding C + x86_64/AVX2 asm, about 30 KB) that boots
 under QEMU/KVM, loads a GGUF-style model file from the FAT32 ESP, and runs a small
