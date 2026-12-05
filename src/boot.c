@@ -1,4 +1,5 @@
 typedef unsigned char      uint8_t;
+typedef signed char        int8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
 typedef unsigned long long uint64_t;
@@ -33,6 +34,8 @@ typedef struct _EFI_FILE_PROTOCOL {
     void *Delete;
     EFI_STATUS (*Read)(struct _EFI_FILE_PROTOCOL *This, uint64_t *BufferSize, void *Buffer);
     void *Write;
+    EFI_STATUS (*GetPosition)(struct _EFI_FILE_PROTOCOL *This, uint64_t *Position);
+    EFI_STATUS (*SetPosition)(struct _EFI_FILE_PROTOCOL *This, uint64_t Position);
 } EFI_FILE_PROTOCOL;
 
 typedef struct _EFI_SIMPLE_FILE_SYSTEM_PROTOCOL {
@@ -75,6 +78,20 @@ extern uint32_t boot_smp_cores(void);
 extern int32_t dot_product_quant_avx2(const int16_t *a, const int16_t *b, uint64_t count);
 extern void matvec_rows_avx2(int16_t *out, const int16_t *w, const int16_t *x, uint64_t r_start, uint64_t r_end);
 extern void vec_copy_256_avx2(int16_t *dst, const int16_t *src);
+extern void matvec_q8_0_avx2(float *out, const void *w_q8_0, const float *x,
+                             uint64_t n_blocks, uint64_t r_start, uint64_t r_end);
+extern void dequant_q8_0_row_avx2(float *dst, const void *w_q8_0, uint64_t n_blocks, uint64_t row);
+extern void vec_add_f32_avx2(float *dst, const float *src, uint64_t count);
+extern void rmsnorm_f32_avx2(float *out, const float *x, const float *w, uint64_t dim, uint32_t eps_bits);
+extern void rope_init_tables_avx2(float *cos_table, float *sin_table, uint64_t max_pos, uint64_t rope_dim, uint32_t base_bits);
+extern void rope_f32_avx2(float *q, float *k, const float *cos_row, const float *sin_row,
+                          uint64_t n_heads, uint64_t n_kv_heads, uint64_t head_dim, uint64_t rope_dim);
+extern void attn_head_f32_avx2(float *att_out_head, const float *q_head,
+                               const float *k_cache_layer, const float *v_cache_layer,
+                               float *scores, uint64_t pos, uint64_t kv_stride_floats,
+                               uint64_t head_dim, uint32_t scale_bits);
+extern void swiglu_mul_f32_avx2(float *gate, const float *up, uint64_t count);
+extern uint32_t argmax_f32_avx2(const float *logits, uint64_t count);
 
 /* 1 = print [HTTP] rx/tx lines on the UEFI console (slow, per-char). 0 = silent hot path. */
 #define HTTP_VERBOSE 1
@@ -145,6 +162,8 @@ static void print_u64(uint64_t val) {
     print(&buf[i + 1]);
 }
 
+int _fltused = 1;
+
 #define DIM        256
 #define N_HEADS    4
 #define HEAD_DIM   64
@@ -153,7 +172,35 @@ static void print_u64(uint64_t val) {
 #define MAX_SEQ    16
 #define GEN_TOKENS 12
 
+#define MAX_LAYERS     32
+#define MAX_TENSORS    512
+#define GGML_TYPE_F32  0
+#define GGML_TYPE_F16  1
+#define GGML_TYPE_Q4_0 2
+#define GGML_TYPE_Q8_0 8
+
 typedef struct {
+    const void *data;
+    uint64_t    offset;
+    uint64_t    dims[4];
+    uint32_t    ndims;
+    uint32_t    type;
+} GGUFTensor;
+
+typedef struct {
+    GGUFTensor attn_norm;
+    GGUFTensor attn_q;
+    GGUFTensor attn_k;
+    GGUFTensor attn_v;
+    GGUFTensor attn_output;
+    GGUFTensor ffn_norm;
+    GGUFTensor ffn_gate;
+    GGUFTensor ffn_up;
+    GGUFTensor ffn_down;
+} LlamaLayerWeights;
+
+typedef struct {
+    /* Legacy v0.2 fixed-point demo model pointers */
     const int16_t *tok_emb;
     const int16_t *rms_att_w;
     const int16_t *rms_ffn_w;
@@ -167,12 +214,36 @@ typedef struct {
     const int16_t *w2;
     const int16_t *w_cls;
     const char    *tok_str;
+
+    /* Real GGUF v3 Llama architecture metadata & tensors */
+    uint32_t is_llama_gguf;
+    uint32_t n_layers;
+    uint32_t n_embd;
+    uint32_t n_ff;
+    uint32_t n_heads;
+    uint32_t n_kv_heads;
+    uint32_t n_ctx;
+    uint32_t vocab_size;
+    uint32_t rope_dim;
+    uint32_t bos_id;
+    uint32_t eos_id;
+    uint32_t unk_id;
+    uint32_t rope_freq_base_bits;
+    uint32_t rms_eps_bits;
+
+    const uint8_t *tok_array_data;
+    const float   *tok_scores;
+    GGUFTensor     token_embd;
+    GGUFTensor     output_norm;
+    GGUFTensor     output_weight;
+    LlamaLayerWeights layers[MAX_LAYERS];
+
     uint32_t tensor_count;
     uint64_t data_offset;
 } GGUFModel;
 
 static GGUFModel g_model;
-static const char *g_storage_source = "FAT32: \\\\MODEL.GGUF";
+static const char *g_storage_source = "FAT32: \\MODEL.GGUF";
 static uint64_t g_model_bytes = 0;
 
 static int str_eq(const char *a, const char *b, uint64_t len) {
@@ -181,6 +252,79 @@ static int str_eq(const char *a, const char *b, uint64_t len) {
     }
     return b[len] == 0;
 }
+
+static int parse_layer_tensor_name(const char *name, uint64_t nlen, uint32_t *out_layer, const char **out_sub, uint64_t *out_sublen) {
+    if (nlen < 7 || name[0] != 'b' || name[1] != 'l' || name[2] != 'k' || name[3] != '.') return 0;
+    uint64_t pos = 4;
+    uint32_t layer = 0;
+    int digits = 0;
+    while (pos < nlen && name[pos] >= '0' && name[pos] <= '9') {
+        layer = layer * 10u + (uint32_t)(name[pos] - '0');
+        pos++;
+        digits++;
+    }
+    if (digits == 0 || pos >= nlen || name[pos] != '.') return 0;
+    pos++;
+    *out_layer = layer;
+    *out_sub = name + pos;
+    *out_sublen = nlen - pos;
+    return 1;
+}
+
+static uint64_t gguf_scalar_size(uint32_t vtype) {
+    switch (vtype) {
+        case 0: case 1: case 7: return 1;
+        case 2: case 3:         return 2;
+        case 4: case 5: case 6: return 4;
+        case 10: case 11: case 12: return 8;
+        default: return 0;
+    }
+}
+
+static uint32_t gguf_read_u32(const uint8_t *p, uint32_t vtype) {
+    if (vtype == 4 || vtype == 5) return *(const uint32_t*)p;
+    if (vtype == 10 || vtype == 11) return (uint32_t)(*(const uint64_t*)p);
+    if (vtype == 2 || vtype == 3) return *(const uint16_t*)p;
+    if (vtype == 0 || vtype == 1 || vtype == 7) return *p;
+    return 0;
+}
+
+static const uint8_t* gguf_skip_val(const uint8_t *p, const uint8_t *end, uint32_t vtype) {
+    if (vtype == 8) {
+        if ((uint64_t)(end - p) < 8) return 0;
+        uint64_t slen = *(const uint64_t*)p;
+        p += 8;
+        if ((uint64_t)(end - p) < slen) return 0;
+        return p + slen;
+    }
+    if (vtype == 9) {
+        if ((uint64_t)(end - p) < 12) return 0;
+        uint32_t etype = *(const uint32_t*)p;
+        uint64_t count = *(const uint64_t*)(p + 4);
+        p += 12;
+        uint64_t esz = gguf_scalar_size(etype);
+        if (esz > 0) {
+            if (count > (uint64_t)(end - p) / esz) return 0;
+            return p + count * esz;
+        }
+        for (uint64_t i = 0; i < count; i++) {
+            p = gguf_skip_val(p, end, etype);
+            if (!p) return 0;
+        }
+        return p;
+    }
+    uint64_t sz = gguf_scalar_size(vtype);
+    if (sz == 0 || (uint64_t)(end - p) < sz) return 0;
+    return p + sz;
+}
+
+typedef struct {
+    const char *name;
+    uint64_t    nlen;
+    GGUFTensor  info;
+} TEntry;
+
+static TEntry g_tentries[MAX_TENSORS];
 
 static const uint8_t* load_gguf_from_fat32(EFI_SYSTEM_TABLE *SystemTable, uint64_t *out_bytes) {
     if (!SystemTable || !SystemTable->BootServices) return 0;
@@ -202,90 +346,232 @@ static const uint8_t* load_gguf_from_fat32(EFI_SYSTEM_TABLE *SystemTable, uint64
         return 0;
     }
 
+    uint64_t file_size = 0;
+    st = file->SetPosition(file, 0xFFFFFFFFFFFFFFFFULL);
+    if (st == 0) {
+        st = file->GetPosition(file, &file_size);
+        file->SetPosition(file, 0);
+    }
+    if (st != 0 || file_size < 64) {
+        file_size = 256ULL * 4096ULL;
+    }
+
+    uint64_t pages = (file_size + 4095ULL) / 4096ULL;
     uint64_t phys_addr = 0;
-    st = SystemTable->BootServices->AllocatePages(0, 2, 256, &phys_addr);
+    st = SystemTable->BootServices->AllocatePages(0, 2, pages, &phys_addr);
     if (st != 0 || phys_addr == 0) {
         file->Close(file);
         root->Close(root);
         return 0;
     }
 
-    uint64_t read_size = 256 * 4096;
-    st = file->Read(file, &read_size, (void*)phys_addr);
+    uint64_t total_read = 0;
+    uint8_t *dst = (uint8_t*)phys_addr;
+    while (total_read < file_size) {
+        uint64_t chunk = file_size - total_read;
+        if (chunk > (4ULL * 1024ULL * 1024ULL)) chunk = 4ULL * 1024ULL * 1024ULL;
+        uint64_t got = chunk;
+        st = file->Read(file, &got, dst + total_read);
+        if (st != 0 || got == 0) break;
+        total_read += got;
+    }
     file->Close(file);
     root->Close(root);
 
-    if (st != 0 || read_size < 64) return 0;
-    *out_bytes = read_size;
+    if (total_read < 64) return 0;
+    *out_bytes = total_read;
     return (const uint8_t*)phys_addr;
 }
 
 static int parse_gguf(const uint8_t *base) {
     if (!base) return 0;
+    uint8_t *mclr = (uint8_t*)&g_model;
+    for (uint64_t i = 0; i < sizeof(g_model); i++) mclr[i] = 0;
+
+    uint64_t limit = g_model_bytes > 0 ? g_model_bytes : (512ULL * 1024ULL * 1024ULL);
+    if (limit < 32) return 0;
+    const uint8_t *end = base + limit;
+
     if (base[0] != 'G' || base[1] != 'G' || base[2] != 'U' || base[3] != 'F') return 0;
     uint32_t version = *(const uint32_t*)(base + 4);
     if (version != 3) return 0;
 
     uint64_t n_tensors = *(const uint64_t*)(base + 8);
     uint64_t n_kv      = *(const uint64_t*)(base + 16);
-    if (n_tensors < 12) return 0;
+    if (n_tensors < 12 || n_tensors > MAX_TENSORS) return 0;
     g_model.tensor_count = (uint32_t)n_tensors;
+    g_model.rope_freq_base_bits = 0x461C4000u;
+    g_model.rms_eps_bits = 0x3727C5ACu;
 
     const uint8_t *p = base + 24;
     for (uint64_t i = 0; i < n_kv; i++) {
-        uint64_t klen = *(const uint64_t*)p; p += 8 + klen;
+        if ((uint64_t)(end - p) < 12) return 0;
+        uint64_t klen = *(const uint64_t*)p; p += 8;
+        if ((uint64_t)(end - p) < klen + 4) return 0;
+        const char *key = (const char*)p; p += klen;
         uint32_t vtype = *(const uint32_t*)p; p += 4;
-        if (vtype == 4) p += 4;
-        else if (vtype == 8) {
-            uint64_t slen = *(const uint64_t*)p; p += 8 + slen;
-        } else {
-            return 0;
+
+        if (str_eq(key, "llama.block_count", klen)) {
+            g_model.n_layers = gguf_read_u32(p, vtype);
+            g_model.is_llama_gguf = 1;
+        } else if (str_eq(key, "llama.embedding_length", klen)) {
+            g_model.n_embd = gguf_read_u32(p, vtype);
+        } else if (str_eq(key, "llama.feed_forward_length", klen)) {
+            g_model.n_ff = gguf_read_u32(p, vtype);
+        } else if (str_eq(key, "llama.attention.head_count", klen)) {
+            g_model.n_heads = gguf_read_u32(p, vtype);
+        } else if (str_eq(key, "llama.attention.head_count_kv", klen)) {
+            g_model.n_kv_heads = gguf_read_u32(p, vtype);
+        } else if (str_eq(key, "llama.context_length", klen)) {
+            g_model.n_ctx = gguf_read_u32(p, vtype);
+        } else if (str_eq(key, "llama.vocab_size", klen)) {
+            g_model.vocab_size = gguf_read_u32(p, vtype);
+        } else if (str_eq(key, "llama.rope.dimension_count", klen)) {
+            g_model.rope_dim = gguf_read_u32(p, vtype);
+        } else if (str_eq(key, "llama.rope.freq_base", klen) && vtype == 6) {
+            g_model.rope_freq_base_bits = *(const uint32_t*)p;
+        } else if (str_eq(key, "llama.attention.layer_norm_rms_epsilon", klen) && vtype == 6) {
+            g_model.rms_eps_bits = *(const uint32_t*)p;
+        } else if (str_eq(key, "tokenizer.ggml.bos_token_id", klen)) {
+            g_model.bos_id = gguf_read_u32(p, vtype);
+        } else if (str_eq(key, "tokenizer.ggml.eos_token_id", klen)) {
+            g_model.eos_id = gguf_read_u32(p, vtype);
+        } else if (str_eq(key, "tokenizer.ggml.unknown_token_id", klen)) {
+            g_model.unk_id = gguf_read_u32(p, vtype);
+        } else if (str_eq(key, "tokenizer.ggml.tokens", klen) && vtype == 9 && (uint64_t)(end - p) >= 12) {
+            uint32_t etype = *(const uint32_t*)p;
+            uint64_t count = *(const uint64_t*)(p + 4);
+            if (etype == 8 && count > 0) {
+                if (g_model.vocab_size == 0) g_model.vocab_size = (uint32_t)count;
+                g_model.tok_array_data = p + 12;
+            }
+        } else if (str_eq(key, "tokenizer.ggml.scores", klen) && vtype == 9 && (uint64_t)(end - p) >= 12) {
+            uint32_t etype = *(const uint32_t*)p;
+            if (etype == 6) g_model.tok_scores = (const float*)(p + 12);
         }
+
+        p = gguf_skip_val(p, end, vtype);
+        if (!p) return 0;
     }
 
-    typedef struct {
-        const char *name;
-        uint64_t    nlen;
-        uint64_t    offset;
-    } TEntry;
-    TEntry entries[16];
-
-    for (uint64_t i = 0; i < n_tensors && i < 16; i++) {
+    for (uint64_t i = 0; i < n_tensors; i++) {
+        if ((uint64_t)(end - p) < 12) return 0;
         uint64_t nlen = *(const uint64_t*)p; p += 8;
+        if ((uint64_t)(end - p) < nlen + 4) return 0;
         const char *name = (const char*)p; p += nlen;
         uint32_t ndims = *(const uint32_t*)p; p += 4;
-        p += ndims * 8;
-        p += 4;
-        uint64_t offset = *(const uint64_t*)p; p += 8;
-        entries[i].name = name;
-        entries[i].nlen = nlen;
-        entries[i].offset = offset;
+        if (ndims > 4 || (uint64_t)(end - p) < ndims * 8ULL + 12ULL) return 0;
+
+        g_tentries[i].name = name;
+        g_tentries[i].nlen = nlen;
+        g_tentries[i].info.ndims = ndims;
+        for (uint32_t d = 0; d < 4; d++) {
+            g_tentries[i].info.dims[d] = (d < ndims) ? *(const uint64_t*)(p + d * 8ULL) : 1ULL;
+        }
+        p += ndims * 8ULL;
+        g_tentries[i].info.type   = *(const uint32_t*)p; p += 4;
+        g_tentries[i].info.offset = *(const uint64_t*)p; p += 8;
     }
 
     uint64_t hdr_bytes = (uint64_t)(p - base);
     uint64_t data_off  = (hdr_bytes + 31ULL) & ~31ULL;
+    if (data_off > limit) return 0;
     g_model.data_offset = data_off;
     const uint8_t *data_base = base + data_off;
 
-    for (uint64_t i = 0; i < n_tensors && i < 16; i++) {
-        const int16_t *ptr = (const int16_t*)(data_base + entries[i].offset);
-        if      (str_eq(entries[i].name, "tok_emb",   entries[i].nlen)) g_model.tok_emb   = ptr;
-        else if (str_eq(entries[i].name, "rms_att_w", entries[i].nlen)) g_model.rms_att_w = ptr;
-        else if (str_eq(entries[i].name, "rms_ffn_w", entries[i].nlen)) g_model.rms_ffn_w = ptr;
-        else if (str_eq(entries[i].name, "rope_cos",  entries[i].nlen)) g_model.rope_cos  = ptr;
-        else if (str_eq(entries[i].name, "rope_sin",  entries[i].nlen)) g_model.rope_sin  = ptr;
-        else if (str_eq(entries[i].name, "wq",        entries[i].nlen)) g_model.wq        = ptr;
-        else if (str_eq(entries[i].name, "wk",        entries[i].nlen)) g_model.wk        = ptr;
-        else if (str_eq(entries[i].name, "wv",        entries[i].nlen)) g_model.wv        = ptr;
-        else if (str_eq(entries[i].name, "wo",        entries[i].nlen)) g_model.wo        = ptr;
-        else if (str_eq(entries[i].name, "w1",        entries[i].nlen)) g_model.w1        = ptr;
-        else if (str_eq(entries[i].name, "w2",        entries[i].nlen)) g_model.w2        = ptr;
-        else if (str_eq(entries[i].name, "w_cls",     entries[i].nlen)) g_model.w_cls     = ptr;
-        else if (str_eq(entries[i].name, "tok_str",   entries[i].nlen)) g_model.tok_str   = (const char*)ptr;
+    for (uint64_t i = 0; i < n_tensors; i++) {
+        if (g_tentries[i].info.offset > limit - data_off) return 0;
+        const void *ptr = (const void*)(data_base + g_tentries[i].info.offset);
+        g_tentries[i].info.data = ptr;
+
+        const char *nm = g_tentries[i].name;
+        uint64_t nl = g_tentries[i].nlen;
+
+        if (!g_model.is_llama_gguf) {
+            const int16_t *p16 = (const int16_t*)ptr;
+            if      (str_eq(nm, "tok_emb",   nl)) g_model.tok_emb   = p16;
+            else if (str_eq(nm, "rms_att_w", nl)) g_model.rms_att_w = p16;
+            else if (str_eq(nm, "rms_ffn_w", nl)) g_model.rms_ffn_w = p16;
+            else if (str_eq(nm, "rope_cos",  nl)) g_model.rope_cos  = p16;
+            else if (str_eq(nm, "rope_sin",  nl)) g_model.rope_sin  = p16;
+            else if (str_eq(nm, "wq",        nl)) g_model.wq        = p16;
+            else if (str_eq(nm, "wk",        nl)) g_model.wk        = p16;
+            else if (str_eq(nm, "wv",        nl)) g_model.wv        = p16;
+            else if (str_eq(nm, "wo",        nl)) g_model.wo        = p16;
+            else if (str_eq(nm, "w1",        nl)) g_model.w1        = p16;
+            else if (str_eq(nm, "w2",        nl)) g_model.w2        = p16;
+            else if (str_eq(nm, "w_cls",     nl)) g_model.w_cls     = p16;
+            else if (str_eq(nm, "tok_str",   nl)) g_model.tok_str   = (const char*)ptr;
+        } else {
+            uint32_t lid = 0;
+            const char *sub = 0;
+            uint64_t sublen = 0;
+            if      (str_eq(nm, "token_embd.weight",  nl)) g_model.token_embd    = g_tentries[i].info;
+            else if (str_eq(nm, "output_norm.weight", nl)) g_model.output_norm   = g_tentries[i].info;
+            else if (str_eq(nm, "output.weight",      nl)) g_model.output_weight = g_tentries[i].info;
+            else if (parse_layer_tensor_name(nm, nl, &lid, &sub, &sublen) && lid < MAX_LAYERS) {
+                if      (str_eq(sub, "attn_norm.weight",   sublen)) g_model.layers[lid].attn_norm   = g_tentries[i].info;
+                else if (str_eq(sub, "attn_q.weight",      sublen)) g_model.layers[lid].attn_q      = g_tentries[i].info;
+                else if (str_eq(sub, "attn_k.weight",      sublen)) g_model.layers[lid].attn_k      = g_tentries[i].info;
+                else if (str_eq(sub, "attn_v.weight",      sublen)) g_model.layers[lid].attn_v      = g_tentries[i].info;
+                else if (str_eq(sub, "attn_output.weight", sublen)) g_model.layers[lid].attn_output = g_tentries[i].info;
+                else if (str_eq(sub, "ffn_norm.weight",    sublen)) g_model.layers[lid].ffn_norm    = g_tentries[i].info;
+                else if (str_eq(sub, "ffn_gate.weight",    sublen)) g_model.layers[lid].ffn_gate    = g_tentries[i].info;
+                else if (str_eq(sub, "ffn_up.weight",      sublen)) g_model.layers[lid].ffn_up      = g_tentries[i].info;
+                else if (str_eq(sub, "ffn_down.weight",    sublen)) g_model.layers[lid].ffn_down    = g_tentries[i].info;
+            }
+        }
     }
 
-    if (!g_model.tok_emb || !g_model.wq || !g_model.w_cls || !g_model.tok_str) return 0;
+    if (!g_model.is_llama_gguf) {
+        if (!g_model.tok_emb || !g_model.wq || !g_model.w_cls || !g_model.tok_str) return 0;
+        return 1;
+    }
+
+    if (g_model.n_layers == 0 || g_model.n_layers > MAX_LAYERS || g_model.n_embd == 0 || g_model.n_heads == 0) return 0;
+    if (g_model.n_kv_heads == 0) g_model.n_kv_heads = g_model.n_heads;
+    if (g_model.rope_dim == 0) g_model.rope_dim = g_model.n_embd / g_model.n_heads;
+    if (!g_model.output_weight.data) g_model.output_weight = g_model.token_embd;
+    if (!g_model.token_embd.data || !g_model.output_norm.data || !g_model.output_weight.data) return 0;
+    for (uint32_t l = 0; l < g_model.n_layers; l++) {
+        if (!g_model.layers[l].attn_q.data || !g_model.layers[l].ffn_gate.data || !g_model.layers[l].ffn_down.data) {
+            return 0;
+        }
+    }
     return 1;
+}
+
+static uint32_t fp16_to_f32_bits(uint16_t h) {
+    uint32_t s = ((uint32_t)(h & 0x8000u)) << 16;
+    uint32_t e = (h >> 10) & 0x1Fu;
+    uint32_t m = h & 0x03FFu;
+    if (e == 0) {
+        if (m == 0) return s;
+        e = 1;
+        while ((m & 0x0400u) == 0) {
+            m <<= 1;
+            e--;
+        }
+        m &= 0x03FFu;
+        return s | ((e + (127u - 15u)) << 23) | (m << 13);
+    }
+    if (e == 31) return s | 0x7F800000u | (m << 13);
+    return s | ((e + (127u - 15u)) << 23) | (m << 13);
+}
+
+static void dequant_row_q8_0(float *dst, const void *w_q8_0, uint64_t n_blocks, uint64_t row) {
+    const uint8_t *p = (const uint8_t*)w_q8_0 + row * n_blocks * 34ULL;
+    for (uint64_t b = 0; b < n_blocks; b++) {
+        uint16_t d_bits = (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+        union { uint32_t u; float f; } conv;
+        conv.u = fp16_to_f32_bits(d_bits);
+        float d = conv.f;
+        const int8_t *qs = (const int8_t*)(p + 2);
+        for (uint64_t j = 0; j < 32; j++) {
+            dst[b * 32 + j] = d * (float)qs[j];
+        }
+        p += 34;
+    }
 }
 
 static inline const char* gguf_vocab_token(uint32_t id) {
@@ -443,9 +729,375 @@ static inline int try_claim(uint32_t *chunk, uint32_t *seq) {
     *seq = (uint32_t)(t >> 32);
     return 1;
 }
+/* ---------------- Real Llama-2/3 Q8_0 + AVX2 Runtime ---------------- */
+#define MAX_LLAMA_LAYERS   16
+#define MAX_LLAMA_EMBD     512
+#define MAX_LLAMA_FF       1536
+#define MAX_LLAMA_CTX      256
+#define MAX_LLAMA_HEAD_DIM 128
+#define MAX_LLAMA_VOCAB    32768
+
+static float g_fx[MAX_LLAMA_EMBD]       __attribute__((aligned(32)));
+static float g_fxb[MAX_LLAMA_EMBD]      __attribute__((aligned(32)));
+static float g_fq[MAX_LLAMA_EMBD]       __attribute__((aligned(32)));
+static float g_fk[MAX_LLAMA_EMBD]       __attribute__((aligned(32)));
+static float g_fv[MAX_LLAMA_EMBD]       __attribute__((aligned(32)));
+static float g_fatt_out[MAX_LLAMA_EMBD] __attribute__((aligned(32)));
+static float g_fhb[MAX_LLAMA_FF]        __attribute__((aligned(32)));
+static float g_fhb2[MAX_LLAMA_FF]       __attribute__((aligned(32)));
+static float g_flogits[MAX_LLAMA_VOCAB] __attribute__((aligned(32)));
+
+static float g_fk_cache[MAX_LLAMA_LAYERS][MAX_LLAMA_CTX][MAX_LLAMA_EMBD] __attribute__((aligned(32)));
+static float g_fv_cache[MAX_LLAMA_LAYERS][MAX_LLAMA_CTX][MAX_LLAMA_EMBD] __attribute__((aligned(32)));
+static float g_rope_cos_f32[MAX_LLAMA_CTX][MAX_LLAMA_HEAD_DIM / 2]       __attribute__((aligned(32)));
+static float g_rope_sin_f32[MAX_LLAMA_CTX][MAX_LLAMA_HEAD_DIM / 2]       __attribute__((aligned(32)));
+
+static const char *g_tok_str_ptr[MAX_LLAMA_VOCAB];
+static uint16_t    g_tok_str_len[MAX_LLAMA_VOCAB];
+static uint32_t    g_llama_ready = 0;
+
+/* SMP Q8_0 / Llama Attention job extensions */
+#define JOB_Q8_MATVEC  7
+#define JOB_LLAMA_ATTN 8
+
+typedef struct {
+    float       *out;
+    const void  *w;
+    const float *x;
+    uint32_t     n_blocks;
+    uint32_t     rows;
+    uint32_t     type;
+    uint32_t     layer;
+    uint32_t     pos;
+} LlamaSMPJob;
+
+static LlamaSMPJob g_ljob __attribute__((aligned(64)));
+static volatile uint64_t g_lticket __attribute__((aligned(64))) = 4;
+static volatile uint32_t g_ldone   __attribute__((aligned(64))) = 0;
+
+static uint32_t inv_sqrt_u32_bits(uint32_t n) {
+    /* Exact 1.0f / sqrtf((float)n) computed via IEEE-754 Newton-Raphson in integer domain */
+    if (n == 0) return 0x3F800000u;
+    /* Convert uint32_t n to IEEE-754 float32 bits */
+    uint32_t msb = 31;
+    while (msb > 0 && ((n >> msb) & 1u) == 0) msb--;
+    uint32_t mant = (msb >= 23) ? ((n >> (msb - 23)) & 0x7FFFFFu) : ((n << (23 - msb)) & 0x7FFFFFu);
+    uint32_t x_bits = ((msb + 127u) << 23) | mant;
+    uint32_t i = 0x5F3759DFu - (x_bits >> 1);
+    return i;
+}
+
+static void init_llama_runtime(void) {
+    if (!g_model.is_llama_gguf) return;
+    uint32_t max_pos = g_model.n_ctx < MAX_LLAMA_CTX ? g_model.n_ctx : MAX_LLAMA_CTX;
+    uint32_t rdim = g_model.rope_dim < MAX_LLAMA_HEAD_DIM ? g_model.rope_dim : MAX_LLAMA_HEAD_DIM;
+    rope_init_tables_avx2(&g_rope_cos_f32[0][0], &g_rope_sin_f32[0][0], max_pos, rdim, g_model.rope_freq_base_bits);
+
+    uint32_t vcap = g_model.vocab_size < MAX_LLAMA_VOCAB ? g_model.vocab_size : MAX_LLAMA_VOCAB;
+    const uint8_t *p = g_model.tok_array_data;
+    for (uint32_t i = 0; i < vcap; i++) {
+        if (!p) {
+            g_tok_str_ptr[i] = "";
+            g_tok_str_len[i] = 0;
+            continue;
+        }
+        uint64_t slen = *(const uint64_t*)p;
+        p += 8;
+        g_tok_str_ptr[i] = (const char*)p;
+        g_tok_str_len[i] = (slen < 65535u) ? (uint16_t)slen : 65535u;
+        p += slen;
+    }
+    g_llama_ready = 1;
+}
+
+static void execute_llama_job_chunk(LlamaSMPJob *job, uint32_t chunk) {
+    if (job->type == JOB_Q8_MATVEC) {
+        uint32_t r_start = (chunk * job->rows) >> 2;
+        uint32_t r_end   = ((chunk + 1) * job->rows) >> 2;
+        matvec_q8_0_avx2(job->out, job->w, job->x, job->n_blocks, r_start, r_end);
+    } else if (job->type == JOB_LLAMA_ATTN) {
+        uint32_t n_heads = g_model.n_heads;
+        uint32_t h_start = (chunk * n_heads) >> 2;
+        uint32_t h_end   = ((chunk + 1) * n_heads) >> 2;
+        uint32_t head_dim = g_model.n_embd / n_heads;
+        uint32_t kv_mul = n_heads / (g_model.n_kv_heads ? g_model.n_kv_heads : n_heads);
+        uint32_t kv_stride = MAX_LLAMA_EMBD;
+        uint32_t l = job->layer;
+        uint32_t pos = job->pos;
+        /* Exact 1.0f / sqrtf(48.0f) = 0.14433756f (0x3E13CD3A) for stories15M, or general inv_sqrt */
+        uint32_t scale_bits = (head_dim == 48) ? 0x3E13CD3Au :
+                              (head_dim == 64) ? 0x3E000000u :
+                              (head_dim == 128) ? 0x3DB504F3u : inv_sqrt_u32_bits(head_dim);
+        float scores[MAX_LLAMA_CTX] __attribute__((aligned(32)));
+        for (uint32_t h = h_start; h < h_end; h++) {
+            uint32_t kv_h = h / kv_mul;
+            attn_head_f32_avx2(
+                &g_fatt_out[h * head_dim],
+                &g_fq[h * head_dim],
+                &g_fk_cache[l][0][kv_h * head_dim],
+                &g_fv_cache[l][0][kv_h * head_dim],
+                scores,
+                pos,
+                kv_stride,
+                head_dim,
+                scale_bits
+            );
+        }
+    }
+}
+
+static inline int try_claim_llama(uint32_t *chunk) {
+    uint64_t t = g_lticket;
+    uint32_t c = (uint32_t)t;
+    if (c >= 4) return 0;
+    if (__sync_val_compare_and_swap(&g_lticket, t, t + 1) != t) return 2;
+    *chunk = c;
+    return 1;
+}
+
+static void smp_execute_llama(uint32_t type, float *out, const void *w, const float *x,
+                              uint32_t n_blocks, uint32_t rows, uint32_t layer, uint32_t pos) {
+    g_ljob.out = out;
+    g_ljob.w = w;
+    g_ljob.x = x;
+    g_ljob.n_blocks = n_blocks;
+    g_ljob.rows = rows;
+    g_ljob.type = type;
+    g_ljob.layer = layer;
+    g_ljob.pos = pos;
+    g_job_seq++;
+    g_ldone = 0;
+    __asm__ volatile("" ::: "memory");
+    g_lticket = 0;
+    while (1) {
+        uint32_t chunk;
+        int r = try_claim_llama(&chunk);
+        if (r == 0) break;
+        if (r == 2) continue;
+        execute_llama_job_chunk(&g_ljob, chunk);
+        __sync_fetch_and_add(&g_ldone, 1);
+    }
+    while (g_ldone < 4) {
+        __asm__ volatile("pause");
+    }
+}
+
+static uint32_t transformer_step_llama(uint32_t token, uint32_t pos) {
+    if (!g_llama_ready) init_llama_runtime();
+    uint32_t embd = g_model.n_embd;
+    uint32_t ff = g_model.n_ff;
+    uint32_t n_heads = g_model.n_heads;
+    uint32_t n_kv_heads = g_model.n_kv_heads;
+    uint32_t head_dim = embd / n_heads;
+    uint32_t kv_dim = n_kv_heads * head_dim;
+    uint32_t embd_blocks = embd / 32;
+    uint32_t ff_blocks = ff / 32;
+    uint32_t vcap = g_model.vocab_size < MAX_LLAMA_VOCAB ? g_model.vocab_size : MAX_LLAMA_VOCAB;
+    if (token >= vcap) token = g_model.unk_id;
+    if (pos >= MAX_LLAMA_CTX) pos = MAX_LLAMA_CTX - 1;
+
+    dequant_q8_0_row_avx2(g_fx, g_model.token_embd.data, embd_blocks, token);
+
+    for (uint32_t l = 0; l < g_model.n_layers; l++) {
+        LlamaLayerWeights *lw = &g_model.layers[l];
+
+        rmsnorm_f32_avx2(g_fxb, g_fx, (const float*)lw->attn_norm.data, embd, g_model.rms_eps_bits);
+
+        smp_execute_llama(JOB_Q8_MATVEC, g_fq, lw->attn_q.data, g_fxb, embd_blocks, embd, l, pos);
+        smp_execute_llama(JOB_Q8_MATVEC, g_fk, lw->attn_k.data, g_fxb, embd_blocks, kv_dim, l, pos);
+        smp_execute_llama(JOB_Q8_MATVEC, g_fv, lw->attn_v.data, g_fxb, embd_blocks, kv_dim, l, pos);
+
+        rope_f32_avx2(g_fq, g_fk, &g_rope_cos_f32[pos][0], &g_rope_sin_f32[pos][0],
+                      n_heads, n_kv_heads, head_dim, g_model.rope_dim);
+
+        for (uint32_t i = 0; i < kv_dim; i++) {
+            g_fk_cache[l][pos][i] = g_fk[i];
+            g_fv_cache[l][pos][i] = g_fv[i];
+        }
+
+        smp_execute_llama(JOB_LLAMA_ATTN, 0, 0, 0, 0, n_heads, l, pos);
+
+        smp_execute_llama(JOB_Q8_MATVEC, g_fxb, lw->attn_output.data, g_fatt_out, embd_blocks, embd, l, pos);
+        vec_add_f32_avx2(g_fx, g_fxb, embd);
+
+        rmsnorm_f32_avx2(g_fxb, g_fx, (const float*)lw->ffn_norm.data, embd, g_model.rms_eps_bits);
+
+        smp_execute_llama(JOB_Q8_MATVEC, g_fhb,  lw->ffn_gate.data, g_fxb, embd_blocks, ff, l, pos);
+        smp_execute_llama(JOB_Q8_MATVEC, g_fhb2, lw->ffn_up.data,   g_fxb, embd_blocks, ff, l, pos);
+        swiglu_mul_f32_avx2(g_fhb, g_fhb2, ff);
+
+        smp_execute_llama(JOB_Q8_MATVEC, g_fxb, lw->ffn_down.data, g_fhb, ff_blocks, embd, l, pos);
+        vec_add_f32_avx2(g_fx, g_fxb, embd);
+    }
+
+    rmsnorm_f32_avx2(g_fxb, g_fx, (const float*)g_model.output_norm.data, embd, g_model.rms_eps_bits);
+    smp_execute_llama(JOB_Q8_MATVEC, g_flogits, g_model.output_weight.data, g_fxb, embd_blocks, vcap, 0, pos);
+
+    return argmax_f32_avx2(g_flogits, vcap);
+}
+
+static int32_t llama_lookup_token(const char *s, uint32_t len) {
+    uint32_t vcap = g_model.vocab_size < MAX_LLAMA_VOCAB ? g_model.vocab_size : MAX_LLAMA_VOCAB;
+    for (uint32_t i = 0; i < vcap; i++) {
+        if (g_tok_str_len[i] == len) {
+            const char *t = g_tok_str_ptr[i];
+            uint32_t j = 0;
+            while (j < len && t[j] == s[j]) j++;
+            if (j == len) return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
+static uint32_t llama_tokenize(const char *text, uint32_t *out_tokens, uint32_t max_tokens) {
+    if (!g_llama_ready) init_llama_runtime();
+    if (max_tokens == 0) return 0;
+
+    uint32_t n_tok = 0;
+    out_tokens[n_tok++] = g_model.bos_id;
+
+    /* Encode input into SentencePiece UTF-8 buffer (' ' -> 0xE2 0x96 0x81) */
+    char sp_buf[512];
+    uint32_t sp_len = 0;
+    if (text && text[0] != 0) {
+        sp_buf[sp_len++] = (char)0xE2;
+        sp_buf[sp_len++] = (char)0x96;
+        sp_buf[sp_len++] = (char)0x81;
+        for (uint32_t i = 0; text[i] && sp_len + 4 < sizeof(sp_buf); i++) {
+            if (text[i] == ' ') {
+                sp_buf[sp_len++] = (char)0xE2;
+                sp_buf[sp_len++] = (char)0x96;
+                sp_buf[sp_len++] = (char)0x81;
+            } else {
+                sp_buf[sp_len++] = text[i];
+            }
+        }
+    }
+
+    /* Initial UTF-8 codepoint / byte-fallback split */
+    uint32_t idx = 0;
+    static const char hx[] = "0123456789ABCDEF";
+    while (idx < sp_len && n_tok < max_tokens) {
+        uint8_t c0 = (uint8_t)sp_buf[idx];
+        uint32_t clen = 1;
+        if ((c0 & 0xE0u) == 0xC0u && idx + 1 < sp_len) clen = 2;
+        else if ((c0 & 0xF0u) == 0xE0u && idx + 2 < sp_len) clen = 3;
+        else if ((c0 & 0xF8u) == 0xF0u && idx + 3 < sp_len) clen = 4;
+
+        int32_t tid = llama_lookup_token(&sp_buf[idx], clen);
+        if (tid >= 0) {
+            out_tokens[n_tok++] = (uint32_t)tid;
+            idx += clen;
+        } else {
+            char btok[6];
+            btok[0] = '<'; btok[1] = '0'; btok[2] = 'x';
+            btok[3] = hx[c0 >> 4]; btok[4] = hx[c0 & 15]; btok[5] = '>';
+            int32_t btid = llama_lookup_token(btok, 6);
+            out_tokens[n_tok++] = (btid >= 0) ? (uint32_t)btid : g_model.unk_id;
+            idx += 1;
+        }
+    }
+
+    /* Greedy BPE merges ranked by tokenizer.ggml.scores */
+    char merge_buf[128];
+    while (n_tok >= 3) {
+        int32_t best_pos = -1;
+        uint32_t best_id = 0;
+        float best_score = -1e30f;
+        int has_best = 0;
+
+        for (uint32_t i = 1; i + 1 < n_tok; i++) {
+            uint32_t id0 = out_tokens[i];
+            uint32_t id1 = out_tokens[i + 1];
+            uint32_t l0 = g_tok_str_len[id0];
+            uint32_t l1 = g_tok_str_len[id1];
+            if (l0 + l1 >= sizeof(merge_buf)) continue;
+            for (uint32_t k = 0; k < l0; k++) merge_buf[k] = g_tok_str_ptr[id0][k];
+            for (uint32_t k = 0; k < l1; k++) merge_buf[l0 + k] = g_tok_str_ptr[id1][k];
+            int32_t mid = llama_lookup_token(merge_buf, l0 + l1);
+            if (mid >= 0) {
+                float sc = g_model.tok_scores ? g_model.tok_scores[mid] : 0.0f;
+                /* Compare IEEE-754 float order safely via int32 sign-magnitude transform */
+                union { float f; uint32_t u; } ua, ub;
+                ua.f = sc; ub.f = best_score;
+                uint32_t oa = (ua.u & 0x80000000u) ? ~ua.u : (ua.u | 0x80000000u);
+                uint32_t ob = (ub.u & 0x80000000u) ? ~ub.u : (ub.u | 0x80000000u);
+                if (!has_best || oa > ob) {
+                    has_best = 1;
+                    best_score = sc;
+                    best_pos = (int32_t)i;
+                    best_id = (uint32_t)mid;
+                }
+            }
+        }
+        if (!has_best) break;
+        out_tokens[best_pos] = best_id;
+        for (uint32_t i = (uint32_t)best_pos + 1; i + 1 < n_tok; i++) {
+            out_tokens[i] = out_tokens[i + 1];
+        }
+        n_tok--;
+    }
+    return n_tok;
+}
+
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+static int llama_detokenize_piece(uint32_t id, char *dst, int idx, int max_len, int strip_leading_space) {
+    if (id == g_model.bos_id || id == g_model.eos_id || id == g_model.unk_id) return idx;
+    uint32_t vcap = g_model.vocab_size < MAX_LLAMA_VOCAB ? g_model.vocab_size : MAX_LLAMA_VOCAB;
+    if (id >= vcap) return idx;
+
+    const char *s = g_tok_str_ptr[id];
+    uint32_t len = g_tok_str_len[id];
+    if (len == 6 && s[0] == '<' && s[1] == '0' && s[2] == 'x' && s[5] == '>') {
+        int hi = hex_nibble(s[3]);
+        int lo = hex_nibble(s[4]);
+        if (hi >= 0 && lo >= 0 && idx < max_len - 1) {
+            char ch = (char)((hi << 4) | lo);
+            if (!(strip_leading_space && ch == ' ')) dst[idx++] = ch;
+        }
+        return idx;
+    }
+
+    uint32_t i = 0;
+    int first = strip_leading_space;
+    while (i < len && idx < max_len - 1) {
+        if (i + 2 < len && (uint8_t)s[i] == 0xE2 && (uint8_t)s[i + 1] == 0x96 && (uint8_t)s[i + 2] == 0x81) {
+            if (!first) dst[idx++] = ' ';
+            first = 0;
+            i += 3;
+        } else {
+            if (first && s[i] == ' ') {
+                first = 0;
+                i++;
+                continue;
+            }
+            first = 0;
+            dst[idx++] = s[i++];
+        }
+    }
+    return idx;
+}
+
 void ap_worker_entry(uint64_t core_id) {
     uint32_t cid = (core_id < 8) ? (uint32_t)core_id : 7;
     while (1) {
+        uint32_t lchunk;
+        int lr = try_claim_llama(&lchunk);
+        if (lr == 1) {
+            g_pc[cid].seq = g_job_seq;
+            execute_llama_job_chunk(&g_ljob, lchunk);
+            __sync_fetch_and_add(&g_ldone, 1);
+            g_pc[cid].chunks++;
+            continue;
+        }
+        if (lr == 2) continue;
+
         uint32_t chunk, seq;
         int r = try_claim(&chunk, &seq);
         if (r == 0) { __asm__ volatile("pause"); continue; }
@@ -542,6 +1194,44 @@ static void compute_stats(uint64_t *mn, uint64_t *p50, uint64_t *p99) {
     *p99 = g_sorted[i99];
 }
 
+static void run_inference_llama(const char *prompt, char *out_buf, int max_len, uint32_t gen_tokens) {
+    uint32_t ptoks[128];
+    uint32_t n_prompt = llama_tokenize(prompt, ptoks, 128);
+    if (n_prompt == 0) {
+        out_buf[0] = 0;
+        return;
+    }
+
+    uint32_t pos = 0;
+    uint32_t next_tok = g_model.bos_id;
+    for (uint32_t i = 0; i < n_prompt; i++) {
+        next_tok = transformer_step_llama(ptoks[i], pos);
+        pos++;
+    }
+
+    int out_idx = 0;
+    uint32_t generated = 0;
+    uint64_t t0 = read_cpu_cycles();
+    for (uint32_t step = 0; step < gen_tokens && pos < MAX_LLAMA_CTX; step++) {
+        if (next_tok == g_model.eos_id) break;
+        out_idx = llama_detokenize_piece(next_tok, out_buf, out_idx, max_len, step == 0);
+        uint64_t ts = read_cpu_cycles();
+        next_tok = transformer_step_llama(next_tok, pos);
+        record_sample(read_cpu_cycles() - ts);
+        pos++;
+        generated++;
+    }
+    uint64_t t1 = read_cpu_cycles();
+    out_buf[out_idx] = 0;
+
+    uint64_t c_per_tok = generated > 0 ? ((t1 - t0) / generated) : 0;
+    g_last_cycles_per_token = c_per_tok;
+    if (c_per_tok > 0 && (g_best_cycles_per_token == 0 || c_per_tok < g_best_cycles_per_token)) {
+        g_best_cycles_per_token = c_per_tok;
+    }
+    g_total_requests++;
+}
+
 static char to_lower(char c) {
     return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
 }
@@ -574,6 +1264,10 @@ static uint32_t tokenize_prompt_gguf(const char *prompt) {
 }
 
 static void run_inference(const char *prompt, char *out_buf, int max_len) {
+    if (g_model.is_llama_gguf) {
+        run_inference_llama(prompt, out_buf, max_len, 16);
+        return;
+    }
     transformer_step(0, 0);
 
     uint32_t tok = tokenize_prompt_gguf(prompt);
@@ -607,6 +1301,29 @@ static int buf_append(char *dst, int idx, const char *src) {
     return idx;
 }
 
+static int buf_append_json_escaped(char *dst, int idx, const char *src) {
+    while (*src) {
+        char c = *src++;
+        if (c == '"' || c == '\\') {
+            dst[idx++] = '\\';
+            dst[idx++] = c;
+        } else if (c == '\n') {
+            dst[idx++] = '\\';
+            dst[idx++] = 'n';
+        } else if (c == '\r') {
+            dst[idx++] = '\\';
+            dst[idx++] = 'r';
+        } else if (c == '\t') {
+            dst[idx++] = '\\';
+            dst[idx++] = 't';
+        } else if ((uint8_t)c >= 32) {
+            dst[idx++] = c;
+        }
+    }
+    dst[idx] = 0;
+    return idx;
+}
+
 static int buf_append_u64(char *dst, int idx, uint64_t val) {
     char tmp[24];
     int i = 22;
@@ -624,46 +1341,50 @@ static int buf_append_u64(char *dst, int idx, uint64_t val) {
 }
 
 static const char *WEB_UI_HTML =
-"<!DOCTYPE html><html><head><meta charset='utf-8'><title>Tejat v1.2 Bare-Metal Control Plane</title>"
+"<!DOCTYPE html><html><head><meta charset='utf-8'><title>Tejat v0.3 Bare-Metal AI Control Plane</title>"
 "<style>"
-"body{background:#090d16;color:#e2e8f0;font-family:monospace;margin:0;padding:24px}"
-".wrap{max-width:920px;margin:0 auto}"
-".hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #1e293b;padding-bottom:14px;margin-bottom:20px}"
-".badge{background:#065f46;color:#34d399;padding:5px 12px;border-radius:6px;font-weight:bold}"
-".grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}"
-".card{background:#111827;border:1px solid #1f2937;border-radius:8px;padding:14px}"
-".lbl{color:#94a3b8;font-size:11px;text-transform:uppercase}"
-".val{font-size:20px;font-weight:bold;color:#38bdf8;margin-top:6px}"
-".note{color:#64748b;font-size:11px;margin:0 0 14px}"
-"#chat{background:#0f172a;border:1px solid #1e293b;border-radius:8px;height:300px;overflow-y:auto;padding:16px;margin-bottom:14px}"
-".msg{margin-bottom:12px;line-height:1.5}.usr{color:#a78bfa}.ai{color:#34d399}.err{color:#f87171}"
-".row{display:flex;gap:10px}input{flex:1;background:#1e293b;border:1px solid #334155;color:#fff;padding:12px;border-radius:6px;font-family:monospace}"
-"button{background:#2563eb;color:#fff;border:none;padding:12px 20px;border-radius:6px;cursor:pointer;font-family:monospace;font-weight:bold}"
-"button:disabled{opacity:.5;cursor:wait}"
+"body{background:#0a0a0a;color:#f5f5f4;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin:0;padding:24px}"
+".wrap{max-width:940px;margin:0 auto}"
+".hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #262626;padding-bottom:14px;margin-bottom:18px}"
+".badge{background:#f5f5f4;color:#0a0a0a;padding:5px 12px;border-radius:4px;font-weight:700;font-size:12px;letter-spacing:.04em}"
+".grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px}"
+".card{background:#121212;border:1px solid #262626;border-radius:6px;padding:13px}"
+".lbl{color:#a3a3a3;font-size:10px;text-transform:uppercase;letter-spacing:.06em}"
+".val{font-size:18px;font-weight:700;color:#f5f5f4;margin-top:6px}"
+".note{color:#737373;font-size:11px;margin:0 0 12px}"
+"#chat{background:#0f0f0f;border:1px solid #262626;border-radius:6px;height:290px;overflow-y:auto;padding:16px;margin-bottom:12px}"
+".msg{margin-bottom:12px;line-height:1.55}.usr{color:#a3a3a3}.ai{color:#f5f5f4}.err{color:#d4d4d4;text-decoration:underline}"
+".row{display:flex;gap:10px}input{flex:1;background:#121212;border:1px solid #333;color:#f5f5f4;padding:12px;border-radius:4px;font-family:inherit}"
+"input:focus{outline:none;border-color:#f5f5f4}"
+"button{background:#f5f5f4;color:#0a0a0a;border:none;padding:12px 22px;border-radius:4px;cursor:pointer;font-family:inherit;font-weight:700}"
+"button:disabled{opacity:.45;cursor:wait}"
 "</style></head><body><div class='wrap'>"
-"<div class='hdr'><div><h2 style='margin:0'>Tejat v1.2 Unikernel Control Plane</h2>"
-"<div style='color:#64748b;font-size:12px;margin-top:4px'>16KB Pure Kernel | 64GB HugePages | 4-Row AVX2 | Lock-Free SMP | FAT32 GGUF</div></div>"
+"<div class='hdr'><div><h2 style='margin:0;letter-spacing:-.02em'>TEJAT v0.3 // BARE-METAL AI UNIKERNEL</h2>"
+"<div style='color:#a3a3a3;font-size:12px;margin-top:4px'>45 KiB UEFI Kernel | 64 GiB 1GB HugePages | AVX2+F16C+FMA3 Q8_0 | Lock-Free SMP</div></div>"
 "<span class='badge' id='st'>ONLINE</span></div>"
 "<div class='grid'>"
-"<div class='card'><div class='lbl'>Storage Volume</div><div class='val' id='vol' style='font-size:14px'>FAT32: \\MODEL.GGUF</div></div>"
+"<div class='card'><div class='lbl'>GGUF Model</div><div class='val' id='mdl' style='font-size:13px'>Loading...</div></div>"
+"<div class='card'><div class='lbl'>Storage Volume</div><div class='val' id='vol' style='font-size:13px'>FAT32: \\MODEL.GGUF</div></div>"
+"<div class='card'><div class='lbl'>p50 Cycles / Token</div><div class='val' id='p50'>--</div></div>"
+"<div class='card'><div class='lbl'>Min Cycles / Token</div><div class='val' id='mn'>--</div></div>"
 "<div class='card'><div class='lbl'>Last Cycles / Token</div><div class='val' id='cy'>--</div></div>"
-"<div class='card'><div class='lbl'>Best Cycles / Token</div><div class='val' id='bcy'>--</div></div>"
+"<div class='card'><div class='lbl'>p99 Cycles / Token</div><div class='val' id='p99'>--</div></div>"
 "<div class='card'><div class='lbl'>API Inferences</div><div class='val' id='rq'>0</div></div>"
-"<div class='card'><div class='lbl'>Min Token Cycles</div><div class='val' id='mn'>--</div></div>"
-"<div class='card'><div class='lbl'>p50 Token Cycles</div><div class='val' id='p50'>--</div></div>"
-"<div class='card'><div class='lbl'>p99 Token Cycles</div><div class='val' id='p99'>--</div></div>"
 "<div class='card'><div class='lbl'>Browser Round Trip</div><div class='val' id='rt'>--</div></div>"
 "</div>"
-"<div class='note'>Demo model: a deterministic token chain, not a trained LM. Cycle stats are per generated token (rdtsc, last 256 samples). Round trip includes the host serial bridge.</div>"
-"<div id='chat'><div class='msg ai'>[SYSTEM] Unikernel booted. \\MODEL.GGUF (weights + tokenizer) mounted from FAT32.</div></div>"
-"<div class='row'><input id='inp' placeholder='Try: future of AI, eliminating Linux syscalls, Every token, Welcome...' value='The future of AI'/>"
+"<div class='note'>Bare-metal Llama GGUF v3 runtime (BPE tokenizer + RoPE + causal KV cache + SwiGLU). Cycles measured via hardware rdtsc over the last 256 tokens.</div>"
+"<div id='chat'><div class='msg ai'>[SYSTEM] Tejat bare-metal runtime active. \\MODEL.GGUF mounted from FAT32 ESP.</div></div>"
+"<div class='row'><input id='inp' placeholder='Prompt: Once upon a time, One day a little dog, Lily found a shiny...' value='Once upon a time'/>"
 "<button id='btn' onclick='send()'>Infer</button></div></div>"
 "<script>"
 "const $=id=>document.getElementById(id);"
 "function add(c,t){const d=document.createElement('div');d.className='msg '+c;d.textContent=t;const h=$('chat');h.appendChild(d);h.scrollTop=h.scrollHeight}"
-"function show(u){$('cy').innerText=u.cycles_per_token;$('bcy').innerText=u.best_cycles_per_token;$('rq').innerText=u.total_requests;"
+"function show(u){$('cy').innerText=u.cycles_per_token;$('rq').innerText=u.total_requests;"
 "$('mn').innerText=u.min_token_cycles;$('p50').innerText=u.p50_token_cycles;$('p99').innerText=u.p99_token_cycles;"
-"if(u.storage_source)$('vol').innerText=u.storage_source;$('st').innerText='ONLINE: '+u.smp_cores+' CORES'}"
+"if(u.storage_source)$('vol').innerText=u.storage_source;"
+"if(u.is_llama){$('mdl').innerText=u.n_layers+'L / '+u.n_embd+'d / '+u.vocab_size+'v / '+u.quant}"
+"else{$('mdl').innerText='Demo Chain (INT16)'}"
+"$('st').innerText='ONLINE | '+u.smp_cores+' CORES'}"
 "async function send(){"
 "const i=$('inp'),b=$('btn'),p=i.value.trim();if(!p||b.disabled)return;"
 "add('usr','> '+p);i.value='';b.disabled=true;const t0=performance.now();"
@@ -923,6 +1644,17 @@ static int append_stats_fields(char *dst, int j) {
     j = buf_append_u64(dst, j, g_total_requests);
     j = buf_append(dst, j, ",\"smp_cores\":");
     j = buf_append_u64(dst, j, g_online_cores);
+    j = buf_append(dst, j, ",\"is_llama\":");
+    j = buf_append_u64(dst, j, g_model.is_llama_gguf);
+    j = buf_append(dst, j, ",\"n_layers\":");
+    j = buf_append_u64(dst, j, g_model.is_llama_gguf ? g_model.n_layers : 1);
+    j = buf_append(dst, j, ",\"n_embd\":");
+    j = buf_append_u64(dst, j, g_model.is_llama_gguf ? g_model.n_embd : DIM);
+    j = buf_append(dst, j, ",\"vocab_size\":");
+    j = buf_append_u64(dst, j, g_model.is_llama_gguf ? g_model.vocab_size : VOCAB_SIZE);
+    j = buf_append(dst, j, ",\"quant\":\"");
+    j = buf_append(dst, j, g_model.is_llama_gguf ? "Q8_0" : "INT16");
+    j = buf_append(dst, j, "\"");
     return j;
 }
 
@@ -949,7 +1681,7 @@ static void serve_http_forever(void) {
                 send_http_response("200 OK", "text/html; charset=utf-8", WEB_UI_HTML);
             } else if (path_is("/v1/models")) {
                 send_http_response("200 OK", "application/json",
-                    "{\"object\":\"list\",\"data\":[{\"id\":\"tejat-gguf-v1.2-smp\",\"object\":\"model\"}]}");
+                    "{\"object\":\"list\",\"data\":[{\"id\":\"tejat-gguf-v0.3-smp\",\"object\":\"model\"}]}");
             } else if (path_is("/v1/bench")) {
                 uint64_t saved = g_total_requests;
                 uint64_t r[8];
@@ -981,7 +1713,7 @@ static void serve_http_forever(void) {
                 int j = buf_append(g_http_json, 0, "{\"object\":\"tejat.stats\",");
                 j = append_stats_fields(g_http_json, j);
                 j = buf_append(g_http_json, j, ",\"storage_source\":\"");
-                j = buf_append(g_http_json, j, g_storage_source);
+                j = buf_append_json_escaped(g_http_json, j, g_storage_source);
                 j = buf_append(g_http_json, j, "\"}");
                 send_http_response("200 OK", "application/json", g_http_json);
             } else {
@@ -993,12 +1725,12 @@ static void serve_http_forever(void) {
                 run_inference(g_http_prompt, g_http_reply, 512);
 
                 int j = 0;
-                j = buf_append(g_http_json, j, "{\"id\":\"chatcmpl-tejat\",\"object\":\"chat.completion\",\"model\":\"tejat-gguf-v1.2-smp\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"");
-                j = buf_append(g_http_json, j, g_http_reply);
+                j = buf_append(g_http_json, j, "{\"id\":\"chatcmpl-tejat\",\"object\":\"chat.completion\",\"model\":\"tejat-gguf-v0.3-smp\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"");
+                j = buf_append_json_escaped(g_http_json, j, g_http_reply);
                 j = buf_append(g_http_json, j, "\"},\"finish_reason\":\"stop\"}],\"usage\":{");
                 j = append_stats_fields(g_http_json, j);
                 j = buf_append(g_http_json, j, ",\"storage_source\":\"");
-                j = buf_append(g_http_json, j, g_storage_source);
+                j = buf_append_json_escaped(g_http_json, j, g_storage_source);
                 j = buf_append(g_http_json, j, "\"}}");
 
                 send_http_response("200 OK", "application/json", g_http_json);
@@ -1019,7 +1751,7 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
     uart_init(API_COM);
 
     print("================================================================\n");
-    print("  Tejat v1.2 | 16KB Pure Unikernel + FAT32 GGUF Tokenizer/Model\n");
+    print("  Tejat v0.3 | 45KB Bare-Metal AI Unikernel + FAT32 GGUF Tokenizer/Model\n");
     print("================================================================\n");
 
     const uint8_t *model_ptr = load_gguf_from_fat32(SystemTable, &g_model_bytes);

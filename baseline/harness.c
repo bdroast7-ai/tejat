@@ -13,6 +13,20 @@
 extern MS int32_t dot_product_quant_avx2(const int16_t *a, const int16_t *b, uint64_t count);
 extern MS void matvec_rows_avx2(int16_t *out, const int16_t *w, const int16_t *x, uint64_t r_start, uint64_t r_end);
 extern MS void vec_copy_256_avx2(int16_t *dst, const int16_t *src);
+extern MS void matvec_q8_0_avx2(float *out, const void *w_q8_0, const float *x,
+                                uint64_t n_blocks, uint64_t r_start, uint64_t r_end);
+extern MS void dequant_q8_0_row_avx2(float *dst, const void *w_q8_0, uint64_t n_blocks, uint64_t row);
+extern MS void vec_add_f32_avx2(float *dst, const float *src, uint64_t count);
+extern MS void rmsnorm_f32_avx2(float *out, const float *x, const float *w, uint64_t dim, uint32_t eps_bits);
+extern MS void rope_init_tables_avx2(float *cos_table, float *sin_table, uint64_t max_pos, uint64_t rope_dim, uint32_t base_bits);
+extern MS void rope_f32_avx2(float *q, float *k, const float *cos_row, const float *sin_row,
+                             uint64_t n_heads, uint64_t n_kv_heads, uint64_t head_dim, uint64_t rope_dim);
+extern MS void attn_head_f32_avx2(float *att_out_head, const float *q_head,
+                                  const float *k_cache_layer, const float *v_cache_layer,
+                                  float *scores, uint64_t pos, uint64_t kv_stride_floats,
+                                  uint64_t head_dim, uint32_t scale_bits);
+extern MS void swiglu_mul_f32_avx2(float *gate, const float *up, uint64_t count);
+extern MS uint32_t argmax_f32_avx2(const float *logits, uint64_t count);
 
 static inline uint64_t read_cpu_cycles(void) {
     uint32_t lo, hi;
@@ -162,7 +176,117 @@ static void do_bench(int ncores, int calls, int runs, int gap_ms, const char *cs
         if (f) { for (size_t i = 0; i < nall; i++) fprintf(f, "%llu\n", (unsigned long long)all[i]); fclose(f); }
     }
 }
+static void do_inspect(void) {
+    printf("is_llama=%u tensors=%u data_offset=%llu\n",
+           g_model.is_llama_gguf, g_model.tensor_count, (unsigned long long)g_model.data_offset);
+    if (!g_model.is_llama_gguf) return;
+    printf("layers=%u embd=%u ff=%u heads=%u kv_heads=%u ctx=%u vocab=%u rope_dim=%u\n",
+           g_model.n_layers, g_model.n_embd, g_model.n_ff, g_model.n_heads,
+           g_model.n_kv_heads, g_model.n_ctx, g_model.vocab_size, g_model.rope_dim);
+    printf("bos=%u eos=%u unk=%u tok_array=%s tok_scores=%s\n",
+           g_model.bos_id, g_model.eos_id, g_model.unk_id,
+           g_model.tok_array_data ? "ok" : "null", g_model.tok_scores ? "ok" : "null");
+    printf("token_embd=(%llu,%llu) type=%u | blk.0.attn_q=(%llu,%llu) type=%u | blk.5.ffn_down=(%llu,%llu) type=%u\n",
+           (unsigned long long)g_model.token_embd.dims[0], (unsigned long long)g_model.token_embd.dims[1], g_model.token_embd.type,
+           (unsigned long long)g_model.layers[0].attn_q.dims[0], (unsigned long long)g_model.layers[0].attn_q.dims[1], g_model.layers[0].attn_q.type,
+           (unsigned long long)g_model.layers[5].ffn_down.dims[0], (unsigned long long)g_model.layers[5].ffn_down.dims[1], g_model.layers[5].ffn_down.type);
+}
+
+static void do_q8test(void) {
+    if (!g_model.is_llama_gguf) die("q8test requires a Llama GGUF model");
+    uint32_t embd = g_model.n_embd;
+    uint32_t ff = g_model.n_ff;
+    float *x = aligned_alloc(32, embd * sizeof(float));
+    float *h = aligned_alloc(32, ff * sizeof(float));
+    float *out_avx = aligned_alloc(32, embd * sizeof(float));
+    float *row_tmp = aligned_alloc(32, ff * sizeof(float));
+
+    dequant_row_q8_0(x, g_model.token_embd.data, embd / 32, 1);
+
+    /* Test 1: blk.0.attn_q.weight (288 x 288) */
+    uint64_t t0 = read_cpu_cycles();
+    matvec_q8_0_avx2(out_avx, g_model.layers[0].attn_q.data, x, embd / 32, 0, embd / 2);
+    matvec_q8_0_avx2(out_avx, g_model.layers[0].attn_q.data, x, embd / 32, embd / 2, embd);
+    uint64_t t1 = read_cpu_cycles();
+
+    double max_abs_q = 0.0, max_rel_q = 0.0;
+    for (uint32_t r = 0; r < embd; r++) {
+        dequant_row_q8_0(row_tmp, g_model.layers[0].attn_q.data, embd / 32, r);
+        double ref = 0.0;
+        for (uint32_t c = 0; c < embd; c++) ref += (double)row_tmp[c] * (double)x[c];
+        double err = ref - (double)out_avx[r];
+        if (err < 0) err = -err;
+        double denom = ref < 0 ? -ref : ref;
+        if (denom < 1e-7) denom = 1e-7;
+        if (err > max_abs_q) max_abs_q = err;
+        if (err / denom > max_rel_q) max_rel_q = err / denom;
+    }
+
+    /* Test 2: blk.0.ffn_down.weight (768 -> 288) */
+    for (uint32_t i = 0; i < ff; i++) h[i] = ((float)((int)(i % 17) - 8)) * 0.05f;
+    uint64_t t2 = read_cpu_cycles();
+    matvec_q8_0_avx2(out_avx, g_model.layers[0].ffn_down.data, h, ff / 32, 0, embd);
+    uint64_t t3 = read_cpu_cycles();
+
+    double max_abs_d = 0.0, max_rel_d = 0.0;
+    for (uint32_t r = 0; r < embd; r++) {
+        dequant_row_q8_0(row_tmp, g_model.layers[0].ffn_down.data, ff / 32, r);
+        double ref = 0.0;
+        for (uint32_t c = 0; c < ff; c++) ref += (double)row_tmp[c] * (double)h[c];
+        double err = ref - (double)out_avx[r];
+        if (err < 0) err = -err;
+        double denom = ref < 0 ? -ref : ref;
+        if (denom < 1e-7) denom = 1e-7;
+        if (err > max_abs_d) max_abs_d = err;
+        if (err / denom > max_rel_d) max_rel_d = err / denom;
+    }
+
+    printf("Q8_0 attn_q (288x288): max_abs=%.3e max_rel=%.3e cycles=%llu\n",
+           max_abs_q, max_rel_q, (unsigned long long)(t1 - t0));
+    printf("Q8_0 ffn_down (288x768): max_abs=%.3e max_rel=%.3e cycles=%llu\n",
+           max_abs_d, max_rel_d, (unsigned long long)(t3 - t2));
+    printf("out_avx[0..3] = [%.6f, %.6f, %.6f, %.6f]\n",
+           out_avx[0], out_avx[1], out_avx[2], out_avx[3]);
+}
+
+static void do_llama(const char *prompt, int gen_tokens) {
+    if (!g_model.is_llama_gguf) die("llama mode requires a Llama GGUF model");
+    init_llama_runtime();
+    uint32_t ptoks[128];
+    uint32_t np = llama_tokenize(prompt, ptoks, 128);
+    printf("prompt=%s | tokens(%u):", prompt, np);
+    for (uint32_t i = 0; i < np; i++) printf(" %u", ptoks[i]);
+    printf("\n");
+
+    char out[512];
+    run_inference_llama(prompt, out, sizeof(out), (uint32_t)gen_tokens);
+    uint64_t mn, p50, p99;
+    compute_stats(&mn, &p50, &p99);
+    printf("GEN|%s\n", out);
+    printf("CYCLES|avg=%llu min=%llu p50=%llu p99=%llu\n",
+           (unsigned long long)g_last_cycles_per_token,
+           (unsigned long long)mn,
+           (unsigned long long)p50,
+           (unsigned long long)p99);
+}
+
 int main(int argc, char **argv) {
+    if (argc >= 3 && strcmp(argv[1], "q8test") == 0) {
+        uint64_t nb = 0;
+        const uint8_t *b = load_file(argv[2], &nb);
+        g_model_bytes = nb;
+        if (!parse_gguf(b)) die("parse_gguf failed");
+        do_q8test();
+        return 0;
+    }
+    if (argc >= 3 && strcmp(argv[1], "inspect") == 0) {
+        uint64_t nb = 0;
+        const uint8_t *b = load_file(argv[2], &nb);
+        g_model_bytes = nb;
+        if (!parse_gguf(b)) die("parse_gguf failed");
+        do_inspect();
+        return 0;
+    }
     if (argc < 5) die("usage: baseline MODE MODEL NCORES CPULIST [CALLS RUNS GAP_MS CSV]");
     const char *mode = argv[1];
     { const char *gm = getenv("BASELINE_GAP"); if (gm && strcmp(gm, "spin") == 0) g_gap_spin = 1;
@@ -176,9 +300,14 @@ int main(int argc, char **argv) {
     if (!parse_gguf(base)) die("parse_gguf failed");
     printf("# model bytes %llu, tok_emb align %llu\n", (unsigned long long)nbytes,
            (unsigned long long)((uintptr_t)g_model.tok_emb & 31));
-    if (((uintptr_t)g_model.tok_emb & 31) != 0) die("tok_emb not 32-byte aligned");
+    if (!g_model.is_llama_gguf && ((uintptr_t)g_model.tok_emb & 31) != 0) die("tok_emb not 32-byte aligned");
     start_cores(ncores);
     if (strcmp(mode, "check") == 0) do_check();
+    else if (strcmp(mode, "llama") == 0) {
+        const char *pr = argc > 5 ? argv[5] : "Once upon a time";
+        int gt = argc > 6 ? atoi(argv[6]) : 16;
+        do_llama(pr, gt);
+    }
     else if (strcmp(mode, "bench") == 0) {
         if (argc < 8) die("bench needs CALLS RUNS GAP_MS");
         do_bench(ncores, atoi(argv[5]), atoi(argv[6]), atoi(argv[7]), argc > 8 ? argv[8] : 0);
