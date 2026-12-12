@@ -1,5 +1,10 @@
 # Tejat: Bare-Metal x86-64 UEFI AI Unikernel
 
+![Build Status](https://github.com/bdroast7-ai/tejat/actions/workflows/build.yml/badge.svg)
+![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
+
+![Tejat Bare-Metal UEFI Inference Demo](assets/demo1.gif)
+
 A freestanding x86-64 UEFI unikernel (`BOOTX64.EFI`, ~45 KiB, freestanding C + NASM AVX2/F16C/FMA3 assembly) that boots directly on bare metal or under QEMU/KVM + OVMF with no underlying OS kernel, mounts a GGUF v3 model (`\MODEL.GGUF`) from the FAT32 EFI System Partition, and executes multi-core Llama transformer inference using lock-free atomic work-stealing across AP cores.
 
 ## Key Capabilities (v0.3)
@@ -40,3 +45,14 @@ Dependencies: `clang`, `lld` (`ld.lld`), `nasm`, `python3`, `qemu-system-x86_64`
       -device isa-serial,chardev=api,iobase=0x3e8,irq=5 -serial file:guest.log
 
 License: MIT (see `LICENSE`).
+
+## Commercial Engineering & Custom Porting
+
+Tejat's core UEFI runtime, AVX2 Q8_0 inference kernel, and benchmarking suite are open source under the MIT License.
+
+For organizations building dedicated edge-AI appliances or bare-metal embedded systems, paid engineering and support services are available:
+- **Board & Firmware Bring-Up:** Porting to custom x86-64 industrial boards, mini-PCs, and headless appliances.
+- **SIMD & Model Optimization:** Custom `AVX-512` / `FMA3` kernels and domain-specific GGUF packaging.
+- **Air-Gapped Edge Deployment:** Turnkey offline inference setups without cloud dependencies.
+
+Contact via GitHub profile (`@bdroast7-ai`) for consulting and custom hardware inquiries.

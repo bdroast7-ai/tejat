@@ -1,0 +1,27 @@
+name: Build UEFI Image
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld nasm python3
+
+      - name: Build BOOTX64.EFI
+        run: make
+
+      - name: Verify EFI binary and model exist
+        run: |
+          test -f esp/EFI/BOOT/BOOTX64.EFI
+          test -f esp/MODEL.GGUF

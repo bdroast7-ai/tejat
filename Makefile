@@ -25,3 +25,10 @@ bench:
 	bash tools/bench_all.sh
 
 .PHONY: bench
+
+OVMF_CODE ?= $(firstword $(wildcard /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE.fd))
+
+run: esp/EFI/BOOT/BOOTX64.EFI
+	qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 512M -drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) -drive format=raw,file=fat:rw:esp -serial stdio -display none
+
+.PHONY: run
